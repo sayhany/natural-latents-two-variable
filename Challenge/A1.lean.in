@@ -1,0 +1,34 @@
+/-
+  TRUSTED. Rendered by scripts/answer.py from answer.json. Do not edit by hand.
+
+  A1, the stochastic-to-deterministic natural latent constant (Lorell, Aug 2026).
+  Upstream (DLorell/stoch_to_det, commit 299c752) proves `StatementAt 1771`
+  (`LW_sum_1771_joint_deterministic`). Lowering the constant toward 2 to 5 is open.
+-/
+import stoch_to_det.MainTheorems
+
+namespace A1Challenge
+
+open stoch_to_det MeasureTheory
+
+/-- For every finite joint law `p` of `(X, Y)` and every latent `V` of it, some deterministic
+function `Γ` of `(X, Y)` has a natural-latent error score at most `c` times the score of `V`. -/
+def StatementAt (c : ℝ) : Prop :=
+  ∀ {α β : Type} [Fintype α] [Fintype β] [DecidableEq α] [DecidableEq β]
+    [MeasurableSpace α] [MeasurableSpace β]
+    [MeasurableSingletonClass α] [MeasurableSingletonClass β]
+    {p : α × β → ℝ}, IsPMF p →
+    ∀ {ι : Type} [MeasurableSpace ι] (V : JointLatent p ι),
+      ∃ Γ : α × β → Fin (Fintype.card (α × β)),
+        condMI (fun z : α × β => z.1) (fun z => z.2) Γ p
+            + condH Γ (fun z : α × β => z.1) p
+            + condH Γ (fun z : α × β => z.2) p
+          ≤ c * (V.IxyGiven + V.IvxGivenY + V.IvyGivenX)
+
+/-- The claimed constant, exactly as written in answer.json. -/
+noncomputable def C : ℝ := @C@
+
+def BoundStatement : Prop := StatementAt C
+
+@LOW_BLOCK@
+end A1Challenge

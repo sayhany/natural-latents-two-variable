@@ -1,0 +1,22 @@
+name = "a1"
+version = "0.1.0"
+defaultTargets = ["Solution", "Check"]
+
+# The trusted definitions (entropy, conditional mutual information, joint-law latents)
+# come from David Lorell's Lean development of the stochastic-to-deterministic natural latent
+# theorem (Apache-2.0), pinned to one commit.
+[[require]]
+name = "stoch_to_det"
+git = "https://github.com/DLorell/stoch_to_det"
+rev = "299c75264b07db05eab8e6d232ef88e0988f4790"
+
+[[lean_lib]]
+name = "Challenge"
+roots = ["Challenge.A1", "Challenge.Structure"]
+
+[[lean_lib]]
+name = "Solution"
+
+[[lean_lib]]
+name = "Check"
+roots = ["Check.Verify"]

@@ -1,0 +1,484 @@
+"""Regenerate the 38-symbol certificate with Python 3 and g++.
+
+The Lean proofs check all data, including the proposals from generate.cpp.
+This script and the C++ executable are not run by the checker.
+"""
+
+import base64
+import resource
+import subprocess
+from fractions import Fraction
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+N = 38
+D = 2**20
+R = 2**16
+S = 10**13
+
+# Counts and prices indexed by cyclic distance. One full row has D counts.
+P = [
+    138594,
+    130881,
+    110350,
+    83358,
+    56722,
+    35009,
+    19749,
+    10260,
+    4943,
+    2221,
+    935,
+    371,
+    144,
+    48,
+]
+G = [
+    19961403422,
+    20014795398,
+    19866828897,
+    18630096715,
+    16014238824,
+    12421786771,
+    8674905676,
+    5482373853,
+    3156917541,
+    1670212957,
+    823242499,
+    372001151,
+    168050657,
+    65196839,
+]
+A, B = 2108, 2696
+RHO = [
+    2281271842702008,
+    2240939168147845,
+    2124310331647369,
+    1943688545684971,
+    1717109442771914,
+    1465300855319222,
+    1208528002192066,
+    963989791982592,
+    744197175863866,
+    556453824957893,
+    403281420672551,
+    283461168723027,
+    193321431718592,
+    127963825074763,
+    82237696727187,
+    51395482964198,
+    31454798415179,
+    19343383256637,
+    12914894262259,
+    10909285200066,
+]
+
+GRIDS = [
+    6,
+    9,
+    12,
+    15,
+    19,
+    24,
+    30,
+    38,
+    48,
+    60,
+    75,
+    94,
+    118,
+    148,
+    185,
+    231,
+    289,
+    361,
+    451,
+]
+
+# For each distance 0, 1, 2 record the multiplier, contact mass, slope
+# and fee. Mark.lean checks the supporting line on the whole interval.
+MARKS = [
+    [1, 178690, 167138, 82712429108],
+    [1, 166819, 170808, 79735354194],
+    [1, 136281, 181035, 71374423746],
+    [2, 281287, 125626, 109331982194],
+    [2, 260412, 130578, 105883484635],
+    [2, 207522, 144499, 96010571437],
+    [3, 413348, 92492, 127167268639],
+    [3, 381122, 98302, 123690783221],
+    [3, 299966, 114755, 113524593872],
+    [4, 568023, 64776, 139320693088],
+    [4, 522573, 71207, 136065040912],
+    [4, 408419, 89525, 126306032603],
+    [5, 742078, 40902, 147445858814],
+    [5, 681810, 47804, 144568436947],
+    [5, 530606, 67553, 135670608486],
+    [6, 933356, 19915, 152544022159],
+    [6, 856874, 27184, 150153405499],
+    [6, 665063, 48067, 142428842466],
+    [7, 1108752, 1242, 155210499808],
+    [7, 1046285, 8748, 153448284067],
+    [7, 810693, 30548, 147124124399],
+]
+HERE = Path(__file__).resolve().parent
+NS = "Solution.Structural.Circle"
+
+
+def trunc(a, b):
+    return sum(2 * S * a**i // (b**i * i) for i in range(1, 30, 2))
+
+
+def loglo(n):
+    if not n:
+        return 0
+    high = 1 << (n.bit_length() - 1)
+    return (n.bit_length() - 1) * trunc(1, 3) + trunc(n - high, n + high)
+
+
+def loghi(n):
+    return loglo(n) + 16 * max(1, n.bit_length())
+
+
+def chord(low, high):
+    """Round the slope to an integer and lower the line at both endpoints."""
+
+    def hh(t):
+        return R * ((4 * S + 2 * loglo(D)) * t - 2 * t * loghi(t)) // S
+
+    a, b = hh(low), hh(high)
+    slope = round(Fraction(b - a, high - low)) if low else b // high
+    return high, slope, min(a - slope * low, b - slope * high)
+
+
+def mesh(k):
+    # Use finer spacing close to zero. Certify the rounding by fifth powers.
+    def stop(j):
+        t = round(D * (j / k) ** 2.4)
+        assert (
+            (2 * t - 1) ** 5 * k**12 < (2 * D) ** 5 * j**12 < (2 * t + 1) ** 5 * k**12
+        )
+        return t
+
+    ts = sorted({stop(j) for j in range(k + 1)})
+    return [chord(low, high) for low, high in zip(ts, ts[1:])]
+
+
+def dist(i):
+    return min(i % N, (-i) % N)
+
+
+def diag(v):
+    return [
+        [v[dist(i - j)] if dist(i - j) < len(v) else 0 for j in range(N)]
+        for i in range(N)
+    ]
+
+
+def component():
+    q = [[0] * N for _ in range(N)]
+    # Apportion exactly 38 P_d counts on a diagonal by largest remainder.
+    for d in range(N):
+        if dist(d) >= len(P):
+            continue
+        w = [(RHO[dist(i)] * RHO[dist(i + d)]) ** 2 for i in range(N)]
+        weight = sum(w)
+        z = [divmod(x * N * P[dist(d)], weight) for x in w]
+        rem = N * P[dist(d)] - sum(x for x, _ in z)
+        extra = sorted(range(N), key=lambda i: -z[i][1])[:rem]
+        for i, (x, _) in enumerate(z):
+            q[i][(i + d) % N] = x + (i in extra)
+    return q
+
+
+def at(i, j):
+    return (i - j) % N * (N + 1) + j
+
+
+def pack(a):
+    return hex(sum(a[i][j] << (48 * at(i, j)) for i in range(N) for j in range(N)))
+
+
+def params():
+    yield " ".join(map(str, P))
+    yield " ".join(map(str, G))
+    yield f"{A} {B}"
+    yield str(len(GRIDS))
+    for k in GRIDS:
+        t = mesh(k)
+        yield str(len(t))
+        for m, s, b in t:
+            yield f"{m} {s} {b}"
+    for row in MARKS:
+        yield " ".join(map(str, row))
+
+
+def module(file, imports, body):
+    name = NS + ".Witness"
+    content = "-- Generated by Solution/Structural/Circle/make.py.\n"
+    content += "".join("import " + NS + "." + m + "\n" for m in imports)
+    content += f"\nnamespace {name}\n"
+    content += (
+        "open Word Counts\n\nset_option maxRecDepth 20000\nset_option maxHeartbeats 0\n"
+    )
+    if file.startswith("Page"):
+        content += "set_option Elab.async false\n"
+    content += "\n" + body.strip() + "\n\nend " + name + "\n"
+    target = HERE / (file + ".lean")
+    if not target.exists() or target.read_text(encoding="utf-8") != content:
+        target.write_text(content, encoding="utf-8")
+
+
+def data():
+    module(
+        "Data",
+        ["Checks"],
+        f"""
+noncomputable def prices : Prices := ⟨{pack(diag(P))},
+  {pack(diag(G))}, {A}, {B}⟩
+
+noncomputable def component : Mat 38 ℕ := mat {pack(component())}
+""",
+    )
+    gs = ""
+    for i, k in enumerate(GRIDS):
+        v = ",\n  ".join(f"⟨{t}, {s}, {b}⟩" for t, s, b in mesh(k))
+        gs += f"private noncomputable def mesh{i} : Mesh := [\n  {v}]\n\n"
+        gs += (
+            f"private theorem valid{i} : Valid mesh{i} := valid (by decide +kernel)\n\n"
+        )
+    gs += "noncomputable def grids : ℕ → Mesh\n"
+    for i in range(len(GRIDS)):
+        j = str(i) if i + 1 < len(GRIDS) else "_"
+        gs += f"  | {j} => mesh{i}\n"
+    gs += "\ntheorem grids_valid : ∀ k, Valid (grids k) := by\n  intro k\n  unfold grids\n  split\n"
+    for i in range(len(GRIDS)):
+        gs += f"  · exact valid{i}\n"
+    gs += "\nopen Deletion\n\ndef marks : ℕ → Mark\n"
+    for i, (k, q, s, b) in enumerate(MARKS):
+        key = str(i) if i + 1 < len(MARKS) else "_"
+        gs += f"  | {key} => ⟨{P[i % 3]}, {G[i % 3]}, {k}, {q}, ⟨0, {s}, {b}⟩⟩\n"
+    gs += "\ntheorem marks_valid : ∀ k, Correct (marks k) := by\n  intro k\n  unfold marks\n  split <;> exact correct _ (by decide +kernel)\n"
+    module("Grids", ["Mark"], gs)
+
+
+# The low 84 bits give the header. After the matching each group of N digits
+# holds several bid diagonals. For paired bids prefix the encoded
+# diagonals with the rate. The kernel reconstructs the complementary
+# diagonals, computes candidate allowances and checks every inequality.
+ALPHABET = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZab+defghijklmnopqrstuvwxyz@_"
+TRANS = bytes.maketrans(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", ALPHABET
+)
+
+
+def compact(bids):
+    """A group has 38 columns. Omit the leading zeroes common to every column."""
+    # Each column has at most 27 fields of at most 24 bits. Two fit
+    # in 48 bits, so the first-fit layout uses at most 14 groups.
+    assert bids.bit_length() <= 14 * N * 48
+    out = offset = 0
+    while bids:
+        group = [(bids >> (48 * j)) & (2**48 - 1) for j in range(N)]
+        bids >>= 48 * N
+        w = max(group).bit_length()
+        out |= w << offset
+        offset += 6
+        for v in group:
+            out |= v << offset
+            offset += w
+    return out
+
+
+def encode_tip(k, q, t, j, s, kind, mark, rows):
+    header = 0
+    for pos, width, v in [
+        (0, 5, k),
+        (5, 5, s),
+        (10, 1, kind),
+        (11, 5, mark),
+        (16, 26, q),
+        (42, 26, t),
+        (68, 16, j),
+    ]:
+        assert 0 <= v < 1 << width
+        header |= v << pos
+    raw = (rows << 84) | header
+    blob = raw.to_bytes(3 * ((raw.bit_length() + 23) // 24), "big")
+    return base64.b64encode(blob).translate(TRANS).decode("ascii")
+
+
+class Tree:
+    """Prefix traversal of a binary tree with two kinds of terminal node."""
+
+    def __init__(self, lines):
+        op, *args = next(lines).split()
+        self.leaves = self.prunes = 0
+        if op == "B":
+            self.row, self.col = map(int, args)
+            self.left = Tree(lines)
+            self.right = Tree(lines)
+            self.leaves = self.left.leaves + self.right.leaves
+            self.prunes = self.left.prunes + self.right.prunes
+            self.cost = self.left.cost + self.right.cost
+            self.term = None
+        elif op == "P":
+            self.term = f".{int(args[0])}"
+            self.prunes = 1
+            self.cost = 40
+        else:
+            assert op == "L"
+            fields = iter(args)
+            groups = int(next(fields))
+            plan = 0
+            # A mark of distance d selects columns on either diagonal ±d.
+            # Encode each group by its mark number and two N-bit masks.
+            for group in range(groups):
+                mark, count = int(next(fields)), int(next(fields))
+                assert 0 <= mark < len(MARKS)
+                d = mark % 3
+                bits = 0
+                for _ in range(count):
+                    i, col = divmod(int(next(fields)), N + 1)
+                    assert i == d or i == N - d
+                    bits |= 1 << (col if i == d else col + N)
+                plan |= (mark | bits << 5) << (group * (5 + 2 * N))
+
+            k, q, t, j, s, paired, rate = (int(next(fields)) for _ in range(7))
+            bids = compact(int(next(fields), 16))
+            assert next(fields, None) is None
+            if paired:
+                assert 0 <= rate < (1 << 22)
+                bids = (bids << 22) | rate
+            payload = (bids << ((5 + 2 * N) * groups)) | plan
+            self.term = encode_tip(k, q, t, j, s, paired, groups, payload)
+            self.leaves = 1
+            # Size estimate for bounding the memory of one kernel reduction.
+            self.cost = 2 * GRIDS[k] + 70 + 40 * groups
+
+    def tree(self):
+        if self.term is not None:
+            return self.term
+        z = self.row * N + self.col
+        return f"!{z}\n{self.left.tree()}\n{self.right.tree()}"
+
+
+def gettrees(file):
+    roots = {}
+    for d in reversed(range(len(P))):
+        if next(file).strip() != f"D {d}":
+            raise ValueError("unexpected tree header")
+        roots[d] = Tree(file)
+    if file.read():
+        raise ValueError("unexpected data after final tree")
+    return roots
+
+
+def off(d):
+    return pack([[int(dist(i - j) < d) for j in range(N)] for i in range(N)])
+
+
+def emit(roots):
+    """Expose large forks to Lean, checking bounded subtrees separately."""
+    boxes = []
+    joins = []
+    checks = []
+    names = []
+    idx = 0
+
+    def split(d, box, t, symmetric):
+        nonlocal idx
+        i = idx
+        idx += 1
+        boxes.append(f"noncomputable def box{i} : Box := {box}")
+        flag = "true" if symmetric else "false"
+        claim = f"theorem safe{i} : Safe prices {d} box{i} {flag} :=\n"
+        # Bound the size of one kernel reduction independently of page size.
+        if t.cost <= 32000:
+            code = (
+                claim
+                + f"  checked (d := {d}) (b := box{i}) (s := {flag}) sane grids_valid marks_valid\n"
+                + f'    (tree% "\n{t.tree()}\n") (by decide +kernel)'
+            )
+            checks.append((t.cost, code))
+        else:
+            pair = f"{t.row} {t.col}"
+            yes = split(
+                d,
+                f"box{i}.includeCell (addr {pair})",
+                t.left,
+                symmetric and t.row == t.col,
+            )
+            no = split(d, f"forbid {flag} box{i} {pair}", t.right, symmetric)
+            joins.append(
+                "private "
+                + claim
+                + f"  Safe.pair (b := box{i}) (s := {flag}) {pair} safe{yes} safe{no}"
+            )
+        return i
+
+    for d in range(len(P)):
+        boxes.append(f"noncomputable def off{d} : ℕ := {off(d)}")
+        i = split(d, f"firstBox {d} off{d}", roots[d], d == 0)
+        joins.append(
+            f"theorem root{d} : RootSafe prices {d} :=\n"
+            f"  from_root (d := {d}) off{d} radial_p radial_g (by decide +kernel) (by decide +kernel) safe{i}"
+        )
+
+    module("Boxes", ["Witness"], "\n".join(boxes))
+    batch = []
+    cost = 0
+    for i, (k, code) in enumerate(checks):
+        batch.append(code)
+        cost += k
+        if cost >= 950000 or i == len(checks) - 1:
+            name = f"Page{len(names):02d}"
+            names.append(name)
+            module(name, ["Boxes", "Grids", "Decode"], "\n\n".join(batch))
+            batch = []
+            cost = 0
+    module("Cover", names, "\n\n".join(joins))
+    print(
+        f"{sum(r.leaves for r in roots.values())} leaves, {sum(r.prunes for r in roots.values())} symmetry cuts in {len(checks)} subtrees, {len(names)} modules"
+    )
+
+
+def main():
+    # The recursive branch search keeps a few pricing vectors per level.
+    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    wanted = 128 * 1024**2
+    if soft != resource.RLIM_INFINITY and soft < wanted:
+        resource.setrlimit(
+            resource.RLIMIT_STACK,
+            (wanted if hard == resource.RLIM_INFINITY else min(hard, wanted), hard),
+        )
+    with TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "generate"
+        subprocess.run(
+            [
+                "g++",
+                "-std=c++20",
+                "-O3",
+                "-ffp-contract=off",
+                HERE / "generate.cpp",
+                "-o",
+                exe,
+            ],
+            check=True,
+        )
+        tree = Path(tmp) / "tree"
+        with tree.open("w") as out:
+            subprocess.run(
+                [exe],
+                input="\n".join(params()) + "\n",
+                text=True,
+                stdout=out,
+                check=True,
+            )
+        with tree.open() as lines:
+            roots = gettrees(lines)
+        data()
+        emit(roots)
+
+
+if __name__ == "__main__":
+    main()

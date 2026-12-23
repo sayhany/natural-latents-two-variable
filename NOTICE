@@ -1,0 +1,25 @@
+Natural Latents: Two-Variable Constant and Structural Laws
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository builds directly on the following Apache-2.0 upstream works:
+
+1. David Lorell, stoch_to_det:
+   https://github.com/DLorell/stoch_to_det
+   Pinned at commit 299c75264b07db05eab8e6d232ef88e0988f4790.
+   Supplies the formal definitions of JointLatent, IsPMF, condMI, condH,
+   T, tau, ComponentDecomp, and the base finite information theory library.
+
+2. Satya Benson (PR #5) and Jeremy Gillen (PR #6) on DLorell/stoch_to_det:
+   Origin of the shared exponential race, powered-reference race coding,
+   and coordinate ledger methods.
+
+3. Alexis Olson, natural-latents:
+   https://github.com/AlexisOlson/natural-latents
+   Pinned at revision f67a1a5f622dfa91f3a147db5c95fa2cf4c8591c.
+   The directory Solution/Olson/ adapts modules from NaturalLatents/General/
+   and NaturalLatents/Upstream/ under Apache-2.0 (see Solution/Olson/LICENSE
+   and Solution/Olson/NOTICE for complete per-file provenance).
+   In addition, Alexis Olson's PR #1 on AlexisOlson/natural-latents (Oct 2026)
+   provided an earlier non-Lean (Python / interval-arithmetic) computer-assisted
+   lower bound C* > 2.0012323023; this repository independently strengthens that
+   bound to C* > 2.01582001 and brings the complete proof inside the Lean 4 kernel.
